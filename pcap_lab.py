@@ -9,6 +9,9 @@ from pathlib import Path
 from typing import Dict, List, Tuple
 
 
+COMMON_PORTS = {22, 53, 80, 123, 443, 445, 3389}
+
+
 def ip(raw: bytes) -> str:
     return socket.inet_ntoa(raw)
 
@@ -83,10 +86,22 @@ def flow_key(packet: dict) -> Tuple:
     return packet["protocol"], a, b
 
 
+def service_port(packet: dict) -> int:
+    """Guess which side of a flow is the service, from its first packet.
+
+    The first packet normally goes to the service. If the capture starts
+    mid-conversation, a well-known source port shows it is really a reply.
+    """
+    if packet["src_port"] in COMMON_PORTS and packet["dst_port"] not in COMMON_PORTS:
+        return packet["src_port"]
+    return packet["dst_port"]
+
+
 def analyze(path: str) -> dict:
     protocols = Counter()
     talkers = Counter()
     destination_ports = Counter()
+    flow_services: Dict[Tuple, int] = {}
     flows: Dict[Tuple, dict] = defaultdict(lambda: {"packets": 0, "bytes": 0})
     total = 0
 
@@ -97,17 +112,18 @@ def analyze(path: str) -> dict:
         total += 1
         protocols[packet["protocol"]] += 1
         talkers[packet["src"]] += 1
-        if packet["dst_port"]:
-            destination_ports[packet["dst_port"]] += 1
         key = flow_key(packet)
+        service = flow_services.setdefault(key, service_port(packet))
+        # Replies go to a temporary client port, which says nothing unusual.
+        if packet["dst_port"] and packet["dst_port"] == service:
+            destination_ports[service] += 1
         flows[key]["packets"] += 1
         flows[key]["bytes"] += packet["bytes"]
 
-    common_ports = {22, 53, 80, 123, 443, 445, 3389}
     unusual = [
         {"port": port, "packets": count}
         for port, count in destination_ports.items()
-        if port not in common_ports and count <= 5
+        if port not in COMMON_PORTS and count <= 5
     ]
 
     flow_rows: List[dict] = []
